@@ -1,0 +1,15 @@
+[project]
+name = "pc_design_md_lint"
+layer = "layer0_foundations"
+layer_code = "L0"
+version = "0.1.0"
+engagement_tier = "internal"
+license_posture = "osi-permissive"
+license = "MIT"
+spec = "docs/subsystems/layer0_foundations/pc_design_md_lint.md"
+
+[surfaces]
+ui = { status = "none", target = "none" }
+tui = { status = "none", target = "none" }
+cli = { status = "active", target = "python-stdlib" }
+mcp = { status = "optional", target = "stdio-jsonrpc" }
