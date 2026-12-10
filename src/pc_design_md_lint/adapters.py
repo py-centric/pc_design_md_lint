@@ -29,6 +29,8 @@ class StdlibFileReader(FileReaderPort):
 class GlobFileDiscovery(FileDiscoveryPort):
     """File discovery using glob patterns."""
 
+    _COMMON_SUFFIXES = frozenset({".md", ".markdown", ".html", ".htm", ".css", ".json"})
+
     def discover(self, paths: list[Path], patterns: list[str]) -> list[Path]:
         """Discover files matching patterns."""
         discovered = []
@@ -38,26 +40,29 @@ class GlobFileDiscovery(FileDiscoveryPort):
             if not root.exists():
                 continue
             if root.is_file():
-                if self._matches_patterns(root, patterns):
-                    discovered.append(root)
+                self._maybe_add_file(root, patterns, discovered, seen)
                 continue
 
             for pattern in patterns:
                 for file_path in root.rglob(pattern):
-                    if file_path.is_file() and file_path not in seen and self._matches_patterns(file_path, patterns):
-                        discovered.append(file_path)
-                        seen.add(file_path)
+                    self._maybe_add_file(file_path, patterns, discovered, seen)
 
         return sorted(discovered)
 
+    def _maybe_add_file(self, file_path: Path, patterns: list[str], discovered: list[Path], seen: set[Path]) -> None:
+        """Add file to discovered if it matches patterns and not already seen."""
+        if not file_path.is_file() or file_path in seen:
+            return
+        if self._matches_patterns(file_path, patterns):
+            discovered.append(file_path)
+            seen.add(file_path)
+
     def _matches_patterns(self, path: Path, patterns: list[str]) -> bool:
         """Check if path matches any pattern."""
-        # Check suffix for common patterns
         suffix = path.suffix.lower()
-        if suffix in (".md", ".markdown", ".html", ".htm", ".css", ".json"):
+        if suffix in self._COMMON_SUFFIXES:
             return True
 
-        # Check against explicit patterns
         for pattern in patterns:
             if path.match(pattern):
                 return True

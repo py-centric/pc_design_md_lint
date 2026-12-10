@@ -34,6 +34,49 @@ class LintUseCaseImpl(LintUseCase):
         self.file_discovery = file_discovery
         self.reporter = reporter
 
+    def _get_default_patterns(self) -> list[str]:
+        """Get default file patterns for discovery."""
+        return ["*.md", "*.markdown", "*.html", "*.htm", "*.css", "*.json"]
+
+    def _discover_files(self, paths: list[Path], patterns: list[str]) -> list[Path]:
+        """Discover files matching patterns."""
+        effective_patterns = patterns if patterns else self._get_default_patterns()
+        return self.file_discovery.discover(paths, effective_patterns)
+
+    def _lint_file(self, file_path: Path) -> list[Violation]:
+        """Lint a single file and return violations."""
+        try:
+            content = self.file_reader.read_file(file_path)
+            return validate_file(content, str(file_path))
+        except OSError as e:
+            return [Violation(
+                file=str(file_path),
+                line=1,
+                column=1,
+                rule_id=RuleId.CDN_LINK,
+                severity=Severity.ERROR,
+                message=f"Failed to read file: {e}",
+                fix_hint="Check file permissions and path",
+            )]
+
+    def _collect_violations(self, files: list[Path]) -> list[Violation]:
+        """Collect violations from all files."""
+        all_violations: list[Violation] = []
+        for file_path in files:
+            all_violations.extend(self._lint_file(file_path))
+        return all_violations
+
+    def _determine_exit_code(self, violations: list[Violation], fail_on_warn: bool) -> int:
+        """Determine exit code based on violations."""
+        has_errors = any(v.severity == Severity.ERROR for v in violations)
+        has_warnings = any(v.severity == Severity.WARNING for v in violations)
+
+        if has_errors:
+            return 1
+        if fail_on_warn and has_warnings:
+            return 1
+        return 0
+
     def execute(
         self,
         paths: list[Path],
@@ -42,50 +85,16 @@ class LintUseCaseImpl(LintUseCase):
         format_json: bool,
     ) -> int:
         """Execute linting on discovered files."""
-        # Default patterns if none provided
-        if not patterns:
-            patterns = ["*.md", "*.markdown", "*.html", "*.htm", "*.css", "*.json"]
-
-        # Discover files
-        files = self.file_discovery.discover(paths, patterns)
+        files = self._discover_files(paths, patterns)
 
         if not files:
-            # No files found - not an error
             if format_json:
                 self.reporter.report([])
             return 0
 
-        all_violations: list[Violation] = []
-
-        for file_path in files:
-            try:
-                content = self.file_reader.read_file(file_path)
-                violations = validate_file(content, str(file_path))
-                all_violations.extend(violations)
-            except OSError as e:
-                # Report file read error as violation
-                all_violations.append(Violation(
-                    file=str(file_path),
-                    line=1,
-                    column=1,
-                    rule_id=RuleId.CDN_LINK,  # Reuse as generic error
-                    severity=Severity.ERROR,
-                    message=f"Failed to read file: {e}",
-                    fix_hint="Check file permissions and path",
-                ))
-
-        # Report violations
+        all_violations = self._collect_violations(files)
         self.reporter.report(all_violations)
-
-        # Determine exit code
-        has_errors = any(v.severity == Severity.ERROR for v in all_violations)
-        has_warnings = any(v.severity == Severity.WARNING for v in all_violations)
-
-        if has_errors:
-            return 1
-        if fail_on_warn and has_warnings:
-            return 1
-        return 0
+        return self._determine_exit_code(all_violations, fail_on_warn)
 
 
 class SkillPackUseCaseImpl(SkillPackUseCase):

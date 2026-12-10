@@ -288,10 +288,10 @@ def _hex_to_rgb(hex_str: str) -> tuple[int, int, int]:
 def _rgb_to_luminance(r: int, g: int, b: int) -> float:
     """Calculate relative luminance per WCAG 2.1."""
     def srgb_to_linear(c: int) -> float:
-        c = c / 255.0
-        if c <= 0.03928:
-            return c / 12.92
-        return ((c + 0.055) / 1.055) ** 2.4
+        c_norm = c / 255.0
+        if c_norm <= 0.03928:
+            return c_norm / 12.92
+        return ((c_norm + 0.055) / 1.055) ** 2.4
 
     r_lin = srgb_to_linear(r)
     g_lin = srgb_to_linear(g)
@@ -344,59 +344,71 @@ def _parse_color(color_str: str) -> tuple[int, int, int] | None:
     return None
 
 
+def _find_color_pairs_in_line(line: str, line_node: AstNode) -> list[tuple[tuple[int, int, int], tuple[int, int, int], int, int]]:
+    """Find color pairs in a line. Returns list of (fg_rgb, bg_rgb, fg_col, bg_col)."""
+    color_matches = list(HEX_COLOR_PATTERN.finditer(line))
+    rgb_matches = list(RGB_COLOR_PATTERN.finditer(line))
+    rgba_matches = list(RGBA_COLOR_PATTERN.finditer(line))
+
+    all_matches = color_matches + rgb_matches + rgba_matches
+    pairs = []
+    if len(all_matches) >= 2:
+        fg_str = all_matches[0].group()
+        bg_str = all_matches[1].group()
+        fg_rgb = _parse_color(fg_str)
+        bg_rgb = _parse_color(bg_str)
+        if fg_rgb and bg_rgb:
+            pairs.append((fg_rgb, bg_rgb, all_matches[0].start(), all_matches[1].start()))
+    return pairs
+
+
+def _create_contrast_violations(
+    fg_rgb: tuple[int, int, int],
+    bg_rgb: tuple[int, int, int],
+    line_node: AstNode,
+    fg_col: int,
+    ast: DesignMdAst,
+) -> list[Violation]:
+    """Create contrast violations for a color pair."""
+    violations = []
+    fg_lum = _rgb_to_luminance(*fg_rgb)
+    bg_lum = _rgb_to_luminance(*bg_rgb)
+    ratio = _contrast_ratio(fg_lum, bg_lum)
+
+    # Check AAA (7:1) and AA large (4.5:1)
+    if ratio < 7.0:
+        violations.append(Violation(
+            file=ast.file_path,
+            line=line_node.span.line,
+            column=line_node.span.column + fg_col + 1,
+            rule_id=RuleId.CONTRAST_RATIO_AAA,
+            severity=Severity.ERROR,
+            message=f"Contrast ratio {ratio:.2f}:1 fails WCAG AAA (requires 7:1)",
+            fix_hint="Increase contrast between foreground and background colors",
+        ))
+    elif ratio < 4.5:
+        violations.append(Violation(
+            file=ast.file_path,
+            line=line_node.span.line,
+            column=line_node.span.column + fg_col + 1,
+            rule_id=RuleId.CONTRAST_RATIO_AA_LARGE,
+            severity=Severity.WARNING,
+            message=f"Contrast ratio {ratio:.2f}:1 fails WCAG AA for large text (requires 4.5:1)",
+            fix_hint="Increase contrast for large text compliance",
+        ))
+    return violations
+
+
 def validate_contrast(ast: DesignMdAst) -> list[Violation]:
     """Check WCAG AAA contrast ratios (7:1 normal, 4.5:1 large)."""
     violations = []
 
-    # Collect all color declarations with context
-    color_pairs = []  # List of (fg_color, bg_color, line_node)
-
     for line_node in ast.root.children:
         line = line_node.content
-        _extract_colors_from_line(line)
-
-        # Simple heuristic: look for color: and background: pairs
         if "color:" in line and "background" in line:
-            color_matches = list(HEX_COLOR_PATTERN.finditer(line))
-            rgb_matches = list(RGB_COLOR_PATTERN.finditer(line))
-            rgba_matches = list(RGBA_COLOR_PATTERN.finditer(line))
-
-            all_matches = color_matches + rgb_matches + rgba_matches
-            if len(all_matches) >= 2:
-                # Assume first is fg, second is bg
-                fg_str = all_matches[0].group()
-                bg_str = all_matches[1].group()
-                fg_rgb = _parse_color(fg_str)
-                bg_rgb = _parse_color(bg_str)
-                if fg_rgb and bg_rgb:
-                    color_pairs.append((fg_rgb, bg_rgb, line_node, all_matches[0].start(), all_matches[1].start()))
-
-    for fg_rgb, bg_rgb, line_node, fg_col, bg_col in color_pairs:
-        fg_lum = _rgb_to_luminance(*fg_rgb)
-        bg_lum = _rgb_to_luminance(*bg_rgb)
-        ratio = _contrast_ratio(fg_lum, bg_lum)
-
-        # Check AAA (7:1) and AA large (4.5:1)
-        if ratio < 7.0:
-            violations.append(Violation(
-                file=ast.file_path,
-                line=line_node.span.line,
-                column=line_node.span.column + fg_col + 1,
-                rule_id=RuleId.CONTRAST_RATIO_AAA,
-                severity=Severity.ERROR,
-                message=f"Contrast ratio {ratio:.2f}:1 fails WCAG AAA (requires 7:1)",
-                fix_hint="Increase contrast between foreground and background colors",
-            ))
-        elif ratio < 4.5:
-            violations.append(Violation(
-                file=ast.file_path,
-                line=line_node.span.line,
-                column=line_node.span.column + fg_col + 1,
-                rule_id=RuleId.CONTRAST_RATIO_AA_LARGE,
-                severity=Severity.WARNING,
-                message=f"Contrast ratio {ratio:.2f}:1 fails WCAG AA for large text (requires 4.5:1)",
-                fix_hint="Increase contrast for large text compliance",
-            ))
+            pairs = _find_color_pairs_in_line(line, line_node)
+            for fg_rgb, bg_rgb, fg_col, _ in pairs:
+                violations.extend(_create_contrast_violations(fg_rgb, bg_rgb, line_node, fg_col, ast))
 
     return violations
 
@@ -560,6 +572,86 @@ def validate_slop_ai_mark(ast: DesignMdAst) -> list[Violation]:
     return violations
 
 
+# --- Module-level constants for validate_m3e_tokens ---
+_M3E_TOKEN_PREFIXES = (
+    "color-", "bg-", "text-", "border-", "size-", "width-", "height-",
+    "font-", "spacing-", "margin-", "padding-", "shadow-", "radius-",
+)
+_M3E_TOKEN_EXACT = {
+    "primary", "secondary", "success", "error", "warning", "info",
+    "red", "blue", "green", "yellow", "gray", "grey", "black", "white",
+    "sm", "md", "lg", "xl", "xs", "xxl",
+}
+_CSS_VAR_HEX_PATTERN = re.compile(r"--[\w-]+\s*:\s*#[0-9a-fA-F]{3,8}\b")
+_CSS_VAR_MAGIC_PATTERN = re.compile(r"--[\w-]+\s*:\s*\d+(?:px|rem|em|%)\b")
+_MAGIC_NUMBER_PATTERN_2 = re.compile(r"\b\d+(?:px|rem|em|%)\b")
+
+
+def _check_token_name(token_name: str) -> bool:
+    """Check if a token name is presentational. Returns True if presentational."""
+    token_lower = token_name.lower()
+    if any(token_lower.startswith(p) for p in _M3E_TOKEN_PREFIXES):
+        return True
+    if "-" not in token_name and token_lower in _M3E_TOKEN_EXACT:
+        return True
+    return False
+
+
+def _check_line_for_hex(line: str, line_node: AstNode, ast: DesignMdAst, violations: list[Violation]) -> None:
+    """Check a line for raw hex in token definitions."""
+    for match in M3E_HEX_IN_TOKEN_PATTERN.finditer(line):
+        violations.append(Violation(
+            file=ast.file_path,
+            line=line_node.span.line,
+            column=line_node.span.column + match.start() + 1,
+            rule_id=RuleId.M3E_NO_RAW_HEX,
+            severity=Severity.ERROR,
+            message="Raw hex color in token definition",
+            fix_hint="Define colors in token registry with semantic names, reference via $token",
+        ))
+
+
+def _check_line_for_magic_numbers(line: str, line_node: AstNode, ast: DesignMdAst, violations: list[Violation]) -> None:
+    """Check a line for magic numbers."""
+    for match in _MAGIC_NUMBER_PATTERN_2.finditer(line):
+        # Skip if it's in a token reference
+        if match.start() > 0 and line[match.start() - 1] == "$":
+            continue
+        violations.append(Violation(
+            file=ast.file_path,
+            line=line_node.span.line,
+            column=line_node.span.column + match.start() + 1,
+            rule_id=RuleId.M3E_NO_MAGIC_NUMBERS,
+            severity=Severity.WARNING,
+            message=f"Magic number detected: {match.group()}",
+            fix_hint="Replace with design token reference (e.g., $spacing-md)",
+        ))
+
+
+def _check_line_for_css_vars(line: str, line_node: AstNode, ast: DesignMdAst, violations: list[Violation]) -> None:
+    """Check a line for CSS custom properties with raw hex or magic numbers."""
+    for match in _CSS_VAR_HEX_PATTERN.finditer(line):
+        violations.append(Violation(
+            file=ast.file_path,
+            line=line_node.span.line,
+            column=line_node.span.column + match.start() + 1,
+            rule_id=RuleId.M3E_NO_RAW_HEX,
+            severity=Severity.ERROR,
+            message=f"Raw hex color in CSS custom property: {match.group()}",
+            fix_hint="Use design token references instead of raw hex",
+        ))
+    for match in _CSS_VAR_MAGIC_PATTERN.finditer(line):
+        violations.append(Violation(
+            file=ast.file_path,
+            line=line_node.span.line,
+            column=line_node.span.column + match.start() + 1,
+            rule_id=RuleId.M3E_NO_MAGIC_NUMBERS,
+            severity=Severity.WARNING,
+            message=f"Magic number in CSS custom property: {match.group()}",
+            fix_hint="Use design token references instead of raw values",
+        ))
+
+
 def validate_m3e_tokens(ast: DesignMdAst) -> list[Violation]:
     """Validate M3E token naming: semantic vs presentational, no raw hex, no magic numbers."""
     violations = []
@@ -569,27 +661,7 @@ def validate_m3e_tokens(ast: DesignMdAst) -> list[Violation]:
         # Check token references
         for match in M3E_TOKEN_REF_PATTERN.finditer(line):
             token_name = match.group(1)
-
-            # Check for presentational naming (prefixes or exact single-segment matches)
-            presentational_prefixes = [
-                "color-", "bg-", "text-", "border-", "size-", "width-", "height-",
-                "font-", "spacing-", "margin-", "padding-", "shadow-", "radius-",
-            ]
-            presentational_exact = {
-                "primary", "secondary", "success", "error", "warning", "info",
-                "red", "blue", "green", "yellow", "gray", "grey", "black", "white",
-                "sm", "md", "lg", "xl", "xs", "xxl",
-            }
-
-            # Check if token starts with a presentational prefix
-            is_presentational = any(token_name.lower().startswith(p) for p in presentational_prefixes)
-
-            # Check if token is a single segment that matches an exact presentational name
-            # (e.g., "primary", "red", "md" - but NOT "brand-primary")
-            if not is_presentational and "-" not in token_name:
-                is_presentational = token_name.lower() in presentational_exact
-
-            if is_presentational:
+            if _check_token_name(token_name):
                 violations.append(Violation(
                     file=ast.file_path,
                     line=line_node.span.line,
@@ -600,58 +672,9 @@ def validate_m3e_tokens(ast: DesignMdAst) -> list[Violation]:
                     fix_hint="Use semantic naming: $brand-primary, $spacing-md, $typography-heading",
                 ))
 
-        # Check for raw hex in token definitions
-        for match in M3E_HEX_IN_TOKEN_PATTERN.finditer(line):
-            violations.append(Violation(
-                file=ast.file_path,
-                line=line_node.span.line,
-                column=line_node.span.column + match.start() + 1,
-                rule_id=RuleId.M3E_NO_RAW_HEX,
-                severity=Severity.ERROR,
-                message="Raw hex color in token definition",
-                fix_hint="Define colors in token registry with semantic names, reference via $token",
-            ))
-
-        # Check for magic numbers (raw pixel values, etc.)
-        magic_number_pattern = re.compile(r"\b\d+(?:px|rem|em|%)\b")
-        for match in magic_number_pattern.finditer(line):
-            # Skip if it's in a token reference
-            if match.start() > 0 and line[match.start() - 1] == "$":
-                continue
-            violations.append(Violation(
-                file=ast.file_path,
-                line=line_node.span.line,
-                column=line_node.span.column + match.start() + 1,
-                rule_id=RuleId.M3E_NO_MAGIC_NUMBERS,
-                severity=Severity.WARNING,
-                message=f"Magic number detected: {match.group()}",
-                fix_hint="Replace with design token reference (e.g., $spacing-md)",
-            ))
-
-        # Check for CSS custom properties with raw hex or magic numbers
-        css_var_hex_pattern = re.compile(r"--[\w-]+\s*:\s*#[0-9a-fA-F]{3,8}\b")
-        for match in css_var_hex_pattern.finditer(line):
-            violations.append(Violation(
-                file=ast.file_path,
-                line=line_node.span.line,
-                column=line_node.span.column + match.start() + 1,
-                rule_id=RuleId.M3E_NO_RAW_HEX,
-                severity=Severity.ERROR,
-                message=f"Raw hex color in CSS custom property: {match.group()}",
-                fix_hint="Use design token references instead of raw hex",
-            ))
-
-        css_var_magic_pattern = re.compile(r"--[\w-]+\s*:\s*\d+(?:px|rem|em|%)\b")
-        for match in css_var_magic_pattern.finditer(line):
-            violations.append(Violation(
-                file=ast.file_path,
-                line=line_node.span.line,
-                column=line_node.span.column + match.start() + 1,
-                rule_id=RuleId.M3E_NO_MAGIC_NUMBERS,
-                severity=Severity.WARNING,
-                message=f"Magic number in CSS custom property: {match.group()}",
-                fix_hint="Use design token references instead of raw values",
-            ))
+        _check_line_for_hex(line, line_node, ast, violations)
+        _check_line_for_magic_numbers(line, line_node, ast, violations)
+        _check_line_for_css_vars(line, line_node, ast, violations)
 
     return violations
 
@@ -674,151 +697,148 @@ def validate_all(ast: DesignMdAst) -> list[Violation]:
     return all_violations
 
 
+def _validate_design_md_like(content: str, file_path: str) -> list[Violation]:
+    """Validate design.md-like content (md, html, htm)."""
+    ast = parse_design_md(content, file_path)
+    return validate_all(ast)
+
+
+def _validate_css(content: str, file_path: str) -> list[Violation]:
+    """Validate CSS content with subset of validators."""
+    ast = parse_design_md(content, file_path)
+    violations = []
+    violations.extend(validate_cdn_links(ast))
+    violations.extend(validate_unicode_dashes(ast))
+    violations.extend(validate_contrast(ast))
+    violations.extend(validate_reduced_motion(ast))
+    violations.extend(validate_slop_gradients(ast))
+    violations.extend(validate_slop_animations(ast))
+    violations.extend(validate_m3e_tokens(ast))
+    return violations
+
+
+def _validate_json(content: str, file_path: str) -> list[Violation]:
+    """Validate W3C token JSON."""
+    try:
+        data = json.loads(content)
+        violations = []
+        # Basic structure validation
+        if "tokens" not in data and "$tokens" not in data:
+            violations.append(Violation(
+                file=file_path,
+                line=1,
+                column=1,
+                rule_id=RuleId.M3E_SEMANTIC_NAMING,
+                severity=Severity.ERROR,
+                message="W3C token JSON missing 'tokens' or '$tokens' root",
+                fix_hint="Add tokens root object per W3C Design Tokens spec",
+            ))
+        # Validate token names in JSON
+        tokens = data.get("tokens", data.get("$tokens", {}))
+        _validate_token_object(tokens, file_path, violations)
+        return violations
+    except json.JSONDecodeError as e:
+        return [Violation(
+            file=file_path,
+            line=e.lineno or 1,
+            column=e.colno or 1,
+            rule_id=RuleId.M3E_SEMANTIC_NAMING,
+            severity=Severity.ERROR,
+            message=f"Invalid JSON: {e.msg}",
+            fix_hint="Fix JSON syntax error",
+        )]
+
+
 def validate_file(content: str, file_path: str) -> list[Violation]:
     """Validate a single file based on its extension."""
     ext = file_path.lower().split(".")[-1]
 
-    if ext in ("md", "markdown"):
-        ast = parse_design_md(content, file_path)
-        return validate_all(ast)
-    elif ext in ("html", "htm"):
-        # For HTML, treat as design.md-like content
-        ast = parse_design_md(content, file_path)
-        return validate_all(ast)
+    if ext in ("md", "markdown", "html", "htm"):
+        return _validate_design_md_like(content, file_path)
     elif ext == "css":
-        # For CSS, parse as design.md-like content
-        ast = parse_design_md(content, file_path)
-        # Run subset of validators relevant to CSS
-        violations = []
-        violations.extend(validate_cdn_links(ast))
-        violations.extend(validate_unicode_dashes(ast))
-        violations.extend(validate_contrast(ast))
-        violations.extend(validate_reduced_motion(ast))
-        violations.extend(validate_slop_gradients(ast))
-        violations.extend(validate_slop_animations(ast))
-        violations.extend(validate_m3e_tokens(ast))
-        return violations
+        return _validate_css(content, file_path)
     elif ext == "json":
-        # For W3C token JSON, parse and validate token structure
-        try:
-            data = json.loads(content)
-            violations = []
-            # Basic structure validation
-            if "tokens" not in data and "$tokens" not in data:
-                violations.append(Violation(
-                    file=file_path,
-                    line=1,
-                    column=1,
-                    rule_id=RuleId.M3E_SEMANTIC_NAMING,
-                    severity=Severity.ERROR,
-                    message="W3C token JSON missing 'tokens' or '$tokens' root",
-                    fix_hint="Add tokens root object per W3C Design Tokens spec",
-                ))
-            # Validate token names in JSON
-            tokens = data.get("tokens", data.get("$tokens", {}))
-            _validate_token_object(tokens, file_path, violations)
-            return violations
-        except json.JSONDecodeError as e:
-            return [Violation(
-                file=file_path,
-                line=e.lineno or 1,
-                column=e.colno or 1,
-                rule_id=RuleId.M3E_SEMANTIC_NAMING,
-                severity=Severity.ERROR,
-                message=f"Invalid JSON: {e.msg}",
-                fix_hint="Fix JSON syntax error",
-            )]
+        return _validate_json(content, file_path)
     else:
         # Default: treat as design.md
-        ast = parse_design_md(content, file_path)
-        return validate_all(ast)
+        return _validate_design_md_like(content, file_path)
+
+
+# --- Module-level constants for _validate_token_object ---
+_PRESENTATIONAL_PREFIXES = (
+    "color-", "bg-", "text-", "border-", "size-", "width-", "height-",
+    "font-", "spacing-", "margin-", "padding-", "shadow-", "radius-",
+)
+_PRESENTATIONAL_EXACT = {
+    "primary", "secondary", "success", "error", "warning", "info",
+    "red", "blue", "green", "yellow", "gray", "grey", "black", "white",
+}
+_MAGIC_NUMBER_PATTERN = re.compile(r"\b\d+(?:px|rem|em|%)\b")
+
+
+def _is_presentational_key(key: str) -> bool:
+    """Check if a token key uses presentational naming."""
+    key_lower = key.lower()
+    if any(key_lower.startswith(p) for p in _PRESENTATIONAL_PREFIXES):
+        return True
+    if "-" not in key and key_lower in _PRESENTATIONAL_EXACT:
+        return True
+    return False
+
+
+def _check_token_value(file_path: str, path: str, value: str, violations: list[Violation]) -> None:
+    """Check a token value for raw hex and magic numbers."""
+    if HEX_COLOR_PATTERN.search(value):
+        violations.append(Violation(
+            file=file_path,
+            line=1,
+            column=1,
+            rule_id=RuleId.M3E_NO_RAW_HEX,
+            severity=Severity.ERROR,
+            message=f"Raw hex color in token value: {path} = {value}",
+            fix_hint="Reference other tokens or use semantic color definitions",
+        ))
+    if _MAGIC_NUMBER_PATTERN.search(value):
+        violations.append(Violation(
+            file=file_path,
+            line=1,
+            column=1,
+            rule_id=RuleId.M3E_NO_MAGIC_NUMBERS,
+            severity=Severity.WARNING,
+            message=f"Magic number in token value: {path} = {value}",
+            fix_hint="Replace with token reference",
+        ))
 
 
 def _validate_token_object(obj: Any, file_path: str, violations: list[Violation], path: str = "") -> None:
     """Recursively validate token object for M3E compliance."""
-    if isinstance(obj, dict):
-        for key, value in obj.items():
-            new_path = f"{path}.{key}" if path else key
+    if not isinstance(obj, dict):
+        return
 
-            # Check key naming
-            presentational_prefixes = [
-                "color-", "bg-", "text-", "border-", "size-", "width-", "height-",
-                "font-", "spacing-", "margin-", "padding-", "shadow-", "radius-",
-            ]
-            presentational_exact = {
-                "primary", "secondary", "success", "error", "warning", "info",
-                "red", "blue", "green", "yellow", "gray", "grey", "black", "white",
-            }
+    for key, value in obj.items():
+        new_path = f"{path}.{key}" if path else key
 
-            # Check if key starts with a presentational prefix
-            is_presentational = any(key.lower().startswith(p) for p in presentational_prefixes)
+        # Check key naming
+        if _is_presentational_key(key):
+            violations.append(Violation(
+                file=file_path,
+                line=1,
+                column=1,
+                rule_id=RuleId.M3E_SEMANTIC_NAMING,
+                severity=Severity.ERROR,
+                message=f"Presentational token name in JSON: {new_path}",
+                fix_hint="Use semantic naming per M3E: brand-primary, spacing-md, typography-heading",
+            ))
 
-            # Check if key is a single segment that matches an exact presentational name
-            if not is_presentational and "-" not in key:
-                is_presentational = key.lower() in presentational_exact
-
-            if is_presentational:
-                violations.append(Violation(
-                    file=file_path,
-                    line=1,
-                    column=1,
-                    rule_id=RuleId.M3E_SEMANTIC_NAMING,
-                    severity=Severity.ERROR,
-                    message=f"Presentational token name in JSON: {new_path}",
-                    fix_hint="Use semantic naming per M3E: brand-primary, spacing-md, typography-heading",
-                ))
-
-            # Check for raw hex in values
-            if isinstance(value, str) and HEX_COLOR_PATTERN.search(value):
-                violations.append(Violation(
-                    file=file_path,
-                    line=1,
-                    column=1,
-                    rule_id=RuleId.M3E_NO_RAW_HEX,
-                    severity=Severity.ERROR,
-                    message=f"Raw hex color in token value: {new_path} = {value}",
-                    fix_hint="Reference other tokens or use semantic color definitions",
-                ))
-
-            # Check for magic numbers
-            if isinstance(value, str):
-                magic_number_pattern = re.compile(r"\b\d+(?:px|rem|em|%)\b")
-                if magic_number_pattern.search(value):
-                    violations.append(Violation(
-                        file=file_path,
-                        line=1,
-                        column=1,
-                        rule_id=RuleId.M3E_NO_MAGIC_NUMBERS,
-                        severity=Severity.WARNING,
-                        message=f"Magic number in token value: {new_path} = {value}",
-                        fix_hint="Replace with token reference",
-                    ))
-
-            # Recurse
-            if isinstance(value, dict) and "$value" not in value:
-                _validate_token_object(value, file_path, violations, new_path)
-            elif isinstance(value, dict) and "$value" in value:
+        # Check value based on type
+        if isinstance(value, str):
+            _check_token_value(file_path, new_path, value, violations)
+        elif isinstance(value, dict):
+            if "$value" in value:
                 # W3C token format: { $value: "...", $type: "color" }
                 val = value.get("$value", "")
                 if isinstance(val, str):
-                    if HEX_COLOR_PATTERN.search(val):
-                        violations.append(Violation(
-                            file=file_path,
-                            line=1,
-                            column=1,
-                            rule_id=RuleId.M3E_NO_RAW_HEX,
-                            severity=Severity.ERROR,
-                            message=f"Raw hex in token $value: {new_path}",
-                            fix_hint="Use semantic color token references",
-                        ))
-                    magic_number_pattern = re.compile(r"\b\d+(?:px|rem|em|%)\b")
-                    if magic_number_pattern.search(val):
-                        violations.append(Violation(
-                            file=file_path,
-                            line=1,
-                            column=1,
-                            rule_id=RuleId.M3E_NO_MAGIC_NUMBERS,
-                            severity=Severity.WARNING,
-                            message=f"Magic number in token $value: {new_path}",
-                            fix_hint="Replace with token reference",
-                        ))
+                    _check_token_value(file_path, new_path, val, violations)
+            else:
+                # Recurse into nested object
+                _validate_token_object(value, file_path, violations, new_path)
