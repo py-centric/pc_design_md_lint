@@ -1,0 +1,13 @@
+{
+  "file_created": "tests/test_use_case_scenarios.py",
+  "tests": 14,
+  "ac1": "compliant PyCentric M3E design.md/HTML passes with zero errors",
+  "ac2": "detects anti-AI-slop violations & missing WCAG contrast/Calm Mode rules",
+  "ac3": "detects Unicode em-dash/en-dash violations ([INV-TYPOGRAPHY])",
+  "ac4": "deterministic JSON stdout report across repeated runs ([INV-STDOUT-JSON])",
+  "ac5": "missing/unreadable/empty file fail-closed error handling",
+  "python_apis": "only real exported Python APIs (domain, ports, adapters)",
+  "ruff_check": "zero errors in test file",
+  "pytest": "112/112 tests passing (98 original + 14 new)",
+  "unicode_dashes": "zero literal Unicode em-dashes or en-dashes in source"
+}
