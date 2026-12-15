@@ -36,6 +36,7 @@ from pc_design_md_lint.domain import (
     validate_cdn_links,
     validate_contrast,
     validate_file,
+    validate_google_residuals,
     validate_m3e_tokens,
     validate_reduced_motion,
     validate_slop_ai_mark,
@@ -209,6 +210,168 @@ class TestValidateCdnLinks:
         ast = parse_design_md("HTTPS://CDN.JSDELIVR.NET/NPM/PACKAGE", "test.md")
         violations = validate_cdn_links(ast)
         assert len(violations) == 1
+
+    def test_cdn_fonts_gstatic(self) -> None:
+        ast = parse_design_md("https://fonts.gstatic.com/s/roboto/v30/font.woff2", "test.md")
+        violations = validate_cdn_links(ast)
+        assert len(violations) == 1
+        assert violations[0].rule_id == RuleId.CDN_LINK
+
+    def test_cdn_googletagmanager(self) -> None:
+        ast = parse_design_md("https://googletagmanager.com/gtag/js?id=G-XXXX", "test.md")
+        violations = validate_cdn_links(ast)
+        assert len(violations) == 1
+
+    def test_cdn_googletagmanager_www(self) -> None:
+        ast = parse_design_md("https://www.googletagmanager.com/gtag/js?id=G-XXXX", "test.md")
+        violations = validate_cdn_links(ast)
+        assert len(violations) == 1
+
+    def test_cdn_google_analytics(self) -> None:
+        ast = parse_design_md("https://google-analytics.com/analytics.js", "test.md")
+        violations = validate_cdn_links(ast)
+        assert len(violations) == 1
+
+    def test_cdn_google_analytics_www(self) -> None:
+        ast = parse_design_md("https://www.google-analytics.com/analytics.js", "test.md")
+        violations = validate_cdn_links(ast)
+        assert len(violations) == 1
+
+    def test_cdn_generativelanguage(self) -> None:
+        ast = parse_design_md("https://generativelanguage.googleapis.com/v1beta/models", "test.md")
+        violations = validate_cdn_links(ast)
+        assert len(violations) == 1
+
+
+class TestValidateGoogleResiduals:
+    """Tests for validate_google_residuals (P0-7 sovereign egress)."""
+
+    def test_no_residuals(self) -> None:
+        ast = parse_design_md("No Google SDK here", "test.md")
+        assert validate_google_residuals(ast) == []
+
+    def test_google_genai_package(self) -> None:
+        ast = parse_design_md('import { GoogleGenAI } from "@google/genai";', "test.md")
+        violations = validate_google_residuals(ast)
+        assert len(violations) == 1
+        assert violations[0].rule_id == RuleId.GOOGLE_SDK_RESIDUAL
+        assert violations[0].severity == Severity.ERROR
+
+    def test_vis_gl_react_google_maps(self) -> None:
+        ast = parse_design_md('import { APIProvider } from "@vis.gl/react-google-maps";', "test.md")
+        violations = validate_google_residuals(ast)
+        assert len(violations) == 1
+        assert violations[0].rule_id == RuleId.GOOGLE_SDK_RESIDUAL
+
+    def test_types_google_maps(self) -> None:
+        ast = parse_design_md('/// <reference types="@types/google.maps" />', "test.md")
+        violations = validate_google_residuals(ast)
+        assert len(violations) == 1
+
+    def test_gtag_call(self) -> None:
+        ast = parse_design_md("gtag('event', 'conversion');", "test.md")
+        violations = validate_google_residuals(ast)
+        assert len(violations) == 1
+        assert violations[0].rule_id == RuleId.GOOGLE_SDK_RESIDUAL
+
+    def test_gtag_window_call(self) -> None:
+        ast = parse_design_md("window.gtag('config', 'G-XXXX');", "test.md")
+        violations = validate_google_residuals(ast)
+        assert len(violations) == 1
+
+    def test_vite_google_maps_api_key(self) -> None:
+        ast = parse_design_md("const key = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;", "test.md")
+        violations = validate_google_residuals(ast)
+        assert len(violations) == 1
+        assert violations[0].rule_id == RuleId.GOOGLE_SDK_RESIDUAL
+
+    def test_gemini_api_key(self) -> None:
+        ast = parse_design_md("const key = process.env.GEMINI_API_KEY;", "test.md")
+        violations = validate_google_residuals(ast)
+        assert len(violations) == 1
+
+    def test_gemini_api_key_vite_prefixed(self) -> None:
+        ast = parse_design_md("VITE_GEMINI_API_KEY=abc123", "test.md")
+        violations = validate_google_residuals(ast)
+        assert len(violations) == 1
+
+    def test_gemini_chat_provider(self) -> None:
+        ast = parse_design_md("const provider = new GeminiChatProvider();", "test.md")
+        violations = validate_google_residuals(ast)
+        assert len(violations) == 1
+        assert violations[0].rule_id == RuleId.GOOGLE_SDK_RESIDUAL
+
+    def test_gemini_embedding_provider(self) -> None:
+        ast = parse_design_md("const embedder = new GeminiEmbeddingProvider();", "test.md")
+        violations = validate_google_residuals(ast)
+        assert len(violations) == 1
+
+    def test_multiple_residuals(self) -> None:
+        content = (
+            'import { GoogleGenAI } from "@google/genai";\n'
+            "const key = process.env.GEMINI_API_KEY;\n"
+            "gtag('event', 'x');\n"
+        )
+        ast = parse_design_md(content, "test.md")
+        violations = validate_google_residuals(ast)
+        assert len(violations) == 3
+        assert [v.line for v in violations] == [1, 2, 3]
+
+    def test_residual_span_tracking(self) -> None:
+        ast = parse_design_md("xx gtag('event');", "test.md")
+        violations = validate_google_residuals(ast)
+        assert len(violations) == 1
+        assert violations[0].line == 1
+        # Token is not at line start, so the reported column must reflect the offset.
+        assert violations[0].column > 1
+
+    def test_geometry_vertex_passes(self) -> None:
+        content = "const vertex = { x: 1, y: 2 };"
+        ast = parse_design_md(content, "test.md")
+        assert validate_google_residuals(ast) == []
+
+    def test_geometry_vertices_passes(self) -> None:
+        content = "const vertices = [vertex, { x: 3, y: 4 }];"
+        ast = parse_design_md(content, "test.md")
+        assert validate_google_residuals(ast) == []
+
+    def test_geometry_identifiers_compound_passes(self) -> None:
+        content = (
+            "function addVertex(graph, vertex) { graph.vertices.push(vertex); }\n"
+            "const vertexBuffer = [];\n"
+            "const verticesList = graph.vertices;\n"
+            "class VertexGraph { vertices = []; }\n"
+        )
+        ast = parse_design_md(content, "test.md")
+        assert validate_google_residuals(ast) == []
+
+    def test_geometry_full_pipeline_zero_violations(self) -> None:
+        content = (
+            "const vertex = { x: 1, y: 2 };\n"
+            "const vertices = [vertex, { x: 3, y: 4 }];\n"
+            "function addVertex(graph, vertex) { graph.vertices.push(vertex); }\n"
+        )
+        ast = parse_design_md(content, "geometry.md")
+        violations = validate_all(ast)
+        assert violations == [], f"Geometry code must yield 0 violations, got {violations}"
+
+    def test_geometry_file_dispatcher_zero_violations(self) -> None:
+        content = "const vertices = [];\nfunction addVertex(v) { vertices.push(v); }\n"
+        violations = validate_file(content, "geometry.md")
+        assert violations == [], f"Geometry code must yield 0 violations, got {violations}"
+
+    def test_banned_token_adjacent_to_geometry_still_flagged(self) -> None:
+        # The gtag( token is flagged; the geometry identifier itself is not.
+        ast = parse_design_md("const vertex = gtag('event');", "test.md")
+        violations = validate_google_residuals(ast)
+        assert len(violations) == 1
+        assert "gtag" in violations[0].message
+
+    def test_vertex_not_substring_false_positive(self) -> None:
+        # Identifiers that merely contain geometry words must not trigger.
+        content = "const vertexShader = compile(); const verticesCount = vertices.length;"
+        ast = parse_design_md(content, "test.md")
+        assert validate_google_residuals(ast) == []
 
 
 class TestValidateUnicodeDashes:

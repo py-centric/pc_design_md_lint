@@ -103,6 +103,13 @@ class TeaSkillPackGenerator(SkillPackPort):
             "categories": ["security", "reliability"],
         },
         {
+            "id": "google-sdk-residual",
+            "name": "Google SDK Residual Detection",
+            "description": "Forbids banned Google SDK packages and API-key tokens; geometry vertex/vertices identifiers are exempt",
+            "severity": "error",
+            "categories": ["security", "sovereignty"],
+        },
+        {
             "id": "unicode-em-dash",
             "name": "Unicode Em-Dash",
             "description": "Forbids Unicode em-dash (U+2014)",

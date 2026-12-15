@@ -26,6 +26,9 @@ class RuleId(Enum):
     # CDN links
     CDN_LINK = "cdn-link"
 
+    # Google SDK / API-key residuals (sovereign egress)
+    GOOGLE_SDK_RESIDUAL = "google-sdk-residual"
+
     # Unicode dashes
     UNICODE_EM_DASH = "unicode-em-dash"
     UNICODE_EN_DASH = "unicode-en-dash"
@@ -108,7 +111,26 @@ class DesignMdAst:
 # --- Regex patterns for detection ---
 
 CDN_PATTERN = re.compile(
-    r"https?://(?:cdn\.|cdnjs\.|unpkg\.|jsdelivr\.|ajax\.googleapis\.|fonts\.googleapis\.)",
+    r"https?://(?:cdn\.|cdnjs\.|unpkg\.|jsdelivr\.|ajax\.googleapis\.|fonts\.googleapis\.|"
+    r"fonts\.gstatic\.|(?:www\.)?googletagmanager\.|(?:www\.)?google-analytics\.|"
+    r"generativelanguage\.googleapis\.)",
+    re.IGNORECASE,
+)
+
+# Banned Google SDK / API-key residual tokens (P0-7 sovereign egress).
+# Only these explicit tokens are matched. Geometry/graph identifiers such as
+# `vertex` or `vertices` are NOT banned tokens, and the word boundaries /
+# lookarounds below prevent partial-identifier false positives, so legitimate
+# geometry code never triggers this rule.
+GOOGLE_SDK_RESIDUAL_PATTERN = re.compile(
+    r"@google/genai(?![\w-])"
+    r"|@vis\.gl/react-google-maps(?![\w-])"
+    r"|@types/google\.maps(?![\w-])"
+    r"|\bgtag\s*\("
+    r"|(?<![A-Za-z0-9])VITE_GOOGLE_MAPS_API_KEY\b"
+    r"|(?<![A-Za-z0-9])GEMINI_API_KEY\b"
+    r"|\bGeminiChatProvider\b"
+    r"|\bGeminiEmbeddingProvider\b",
     re.IGNORECASE,
 )
 
@@ -235,6 +257,31 @@ def validate_cdn_links(ast: DesignMdAst) -> list[Violation]:
                 severity=Severity.ERROR,
                 message=f"CDN link detected: {match.group()}",
                 fix_hint="Replace CDN link with local asset or approved package reference",
+            ))
+    return violations
+
+
+def validate_google_residuals(ast: DesignMdAst) -> list[Violation]:
+    """Check for banned Google SDK / API-key residual tokens.
+
+    Detects leftover Google SDK package references and API-key identifiers
+    (e.g. ``@google/genai``, ``gtag(``, ``GEMINI_API_KEY``). Geometry/graph
+    identifiers named ``vertex`` or ``vertices`` are never flagged: they are
+    not banned tokens and the pattern's boundaries avoid partial matches.
+    """
+    violations = []
+    for line_node in ast.root.children:
+        line_content = line_node.content
+        for match in GOOGLE_SDK_RESIDUAL_PATTERN.finditer(line_content):
+            start = match.start()
+            violations.append(Violation(
+                file=ast.file_path,
+                line=line_node.span.line,
+                column=line_node.span.column + start + 1,
+                rule_id=RuleId.GOOGLE_SDK_RESIDUAL,
+                severity=Severity.ERROR,
+                message=f"Banned Google SDK/API-key residual detected: {match.group()}",
+                fix_hint="Remove Google SDK dependency or API-key reference; use sovereign/local alternatives",
             ))
     return violations
 
@@ -685,6 +732,7 @@ def validate_all(ast: DesignMdAst) -> list[Violation]:
     """Run all validators and return combined violations."""
     all_violations = []
     all_violations.extend(validate_cdn_links(ast))
+    all_violations.extend(validate_google_residuals(ast))
     all_violations.extend(validate_unicode_dashes(ast))
     all_violations.extend(validate_contrast(ast))
     all_violations.extend(validate_reduced_motion(ast))
@@ -708,6 +756,7 @@ def _validate_css(content: str, file_path: str) -> list[Violation]:
     ast = parse_design_md(content, file_path)
     violations = []
     violations.extend(validate_cdn_links(ast))
+    violations.extend(validate_google_residuals(ast))
     violations.extend(validate_unicode_dashes(ast))
     violations.extend(validate_contrast(ast))
     violations.extend(validate_reduced_motion(ast))
